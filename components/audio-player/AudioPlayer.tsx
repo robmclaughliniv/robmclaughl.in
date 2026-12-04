@@ -3,6 +3,7 @@
 import { useAudioPlayerContext } from './AudioPlayerContext';
 import { PlayerControls } from './PlayerControls';
 import { CollapsedPlayer } from './CollapsedPlayer';
+import { UnmuteButton } from './UnmuteButton';
 
 export const AudioPlayer = () => {
   const player = useAudioPlayerContext();
@@ -20,7 +21,10 @@ export const AudioPlayer = () => {
       className="fixed bottom-4 z-[60] right-4 left-4 md:left-auto"
     >
       {player.isCollapsed ? (
-        <div className="flex justify-end">
+        <div className="flex items-center justify-end gap-2">
+          {player.isMuted && (
+            <UnmuteButton onUnmute={player.toggleMute} className="w-auto px-2" />
+          )}
           <CollapsedPlayer
             isPlaying={player.isPlaying}
             analyserRef={player.analyserRef}

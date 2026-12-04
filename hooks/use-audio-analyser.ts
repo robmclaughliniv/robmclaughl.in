@@ -3,15 +3,14 @@
 import { useRef, useEffect, useCallback } from 'react';
 
 interface UseAudioAnalyserOptions {
-  audioRef: React.RefObject<HTMLAudioElement | null>;
+  audioRef: React.RefObject<HTMLMediaElement | null>;
   isMuted: boolean;
   volume: number;
 }
 
 interface UseAudioAnalyserReturn {
   analyserRef: React.RefObject<AnalyserNode | null>;
-  resumeAudioContext: () => Promise<void>;
-  ensureGraphReady: () => boolean;
+  applyOutput: (nextMuted: boolean, nextVolume: number) => boolean;
   fadeGain: (targetVolume: number, durationSec?: number) => Promise<void>;
 }
 
@@ -21,11 +20,11 @@ interface AudioGraph {
   gain: GainNode;
 }
 
-type AudioElementWithGraph = HTMLAudioElement & {
+type MediaElementWithGraph = HTMLMediaElement & {
   __audioGraph?: AudioGraph;
 };
 
-const createAudioGraph = (audio: HTMLAudioElement): AudioGraph | null => {
+const createAudioGraph = (media: HTMLMediaElement): AudioGraph | null => {
   const AudioContextClass =
     window.AudioContext ??
     (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
@@ -33,7 +32,7 @@ const createAudioGraph = (audio: HTMLAudioElement): AudioGraph | null => {
   if (!AudioContextClass) return null;
 
   const ctx = new AudioContextClass();
-  const source = ctx.createMediaElementSource(audio);
+  const source = ctx.createMediaElementSource(media);
   const analyser = ctx.createAnalyser();
   const gain = ctx.createGain();
 
@@ -49,11 +48,11 @@ const createAudioGraph = (audio: HTMLAudioElement): AudioGraph | null => {
   return { context: ctx, analyser, gain };
 };
 
-const getOrCreateAudioGraph = (audio: HTMLAudioElement): AudioGraph | null => {
-  const el = audio as AudioElementWithGraph;
+const getOrCreateAudioGraph = (media: HTMLMediaElement): AudioGraph | null => {
+  const el = media as MediaElementWithGraph;
   if (el.__audioGraph) return el.__audioGraph;
 
-  const graph = createAudioGraph(audio);
+  const graph = createAudioGraph(media);
   if (graph) el.__audioGraph = graph;
   return graph;
 };
@@ -67,30 +66,36 @@ export const useAudioAnalyser = ({
   const analyserRef = useRef<AnalyserNode | null>(null);
   const gainNodeRef = useRef<GainNode | null>(null);
 
-  const ensureGraphReady = useCallback((): boolean => {
-    const audio = audioRef.current;
-    if (!audio) return false;
+  const applyOutput = useCallback((nextMuted: boolean, nextVolume: number): boolean => {
+    const media = audioRef.current;
+    if (!media) return false;
 
-    const graph = getOrCreateAudioGraph(audio);
+    const graph = getOrCreateAudioGraph(media);
     if (!graph) return false;
 
-    audio.muted = false;
+    media.muted = nextMuted;
+    if (nextMuted) {
+      media.setAttribute('muted', '');
+    } else {
+      media.removeAttribute('muted');
+    }
+
     audioContextRef.current = graph.context;
     analyserRef.current = graph.analyser;
     gainNodeRef.current = graph.gain;
-    graph.gain.gain.value = isMuted ? 0 : volume;
-    return true;
-  }, [audioRef, isMuted, volume]);
+    graph.gain.gain.value = nextMuted ? 0 : nextVolume;
 
-  const resumeAudioContext = useCallback(async () => {
-    const audio = audioRef.current as AudioElementWithGraph | null;
-    const ctx =
-      audioContextRef.current ?? audio?.__audioGraph?.context ?? null;
-
-    if (ctx?.state === 'suspended') {
-      await ctx.resume();
+    if (!nextMuted && graph.context.state === 'suspended') {
+      void graph.context.resume();
     }
+
+    return true;
   }, [audioRef]);
+
+  const ensureGraphReady = useCallback(
+    (): boolean => applyOutput(isMuted, volume),
+    [applyOutput, isMuted, volume]
+  );
 
   const fadeGain = useCallback(
     (targetVolume: number, durationSec = 0.3): Promise<void> =>
@@ -115,5 +120,5 @@ export const useAudioAnalyser = ({
     ensureGraphReady();
   }, [ensureGraphReady]);
 
-  return { analyserRef, resumeAudioContext, ensureGraphReady, fadeGain };
+  return { analyserRef, applyOutput, fadeGain };
 };

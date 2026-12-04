@@ -7,6 +7,7 @@ import { Slider } from '@/components/ui/slider';
 import { cn } from '@/lib/utils';
 import { useIsMobile } from '@/hooks/use-mobile';
 import { PixelWaveform } from '@/components/audio-player/PixelWaveform';
+import { UnmuteButton } from '@/components/audio-player/UnmuteButton';
 import { ChannelControls } from '@/components/channels/ChannelControls';
 import type { UseAudioPlayerReturn } from '@/hooks/use-audio-player';
 
@@ -156,6 +157,8 @@ export const PlayerControls = ({ player, className }: PlayerControlsProps) => {
           aria-label="Volume"
         />
       </div>
+
+      {player.isMuted && <UnmuteButton onUnmute={player.toggleMute} className="mt-2" />}
 
       {showVolume && (
         <div className="mt-2.5 flex items-center gap-3 px-1 md:hidden">

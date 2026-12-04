@@ -2,6 +2,7 @@
 
 import { useRef, useEffect } from 'react';
 import { cn } from '@/lib/utils';
+import { WaveformSignal } from '@/components/audio-player/WaveformSignal';
 
 interface PixelWaveformProps {
   analyserRef: React.RefObject<AnalyserNode | null>;
@@ -83,17 +84,16 @@ export const PixelWaveform = ({
 
     const drawFrame = () => {
       const analyser = analyserRef.current;
-      if (!analyser) {
-        drawIdleBars();
-        return;
-      }
-
-      if (!dataArrayRef.current) {
+      if (analyser && !dataArrayRef.current) {
         dataArrayRef.current = new Uint8Array(analyser.frequencyBinCount);
       }
 
       const dataArray = dataArrayRef.current;
-      analyser.getByteFrequencyData(dataArray);
+      if (analyser && dataArray) {
+        analyser.getByteFrequencyData(dataArray);
+      }
+      const silent = !dataArray || WaveformSignal.isSilent(dataArray);
+      const now = performance.now();
 
       const width = canvas.width;
       const height = canvas.height;
@@ -104,7 +104,10 @@ export const PixelWaveform = ({
       ctx.fillStyle = ACCENT_COLOR;
 
       for (let i = 0; i < barCount; i++) {
-        const intensity = getBarIntensity(dataArray, i, barCount);
+        const intensity =
+          !silent && dataArray
+            ? getBarIntensity(dataArray, i, barCount)
+            : WaveformSignal.silentLevel(i, barCount, now);
         const rawHeight = Math.max(
           IDLE_BAR_HEIGHT,
           IDLE_BAR_HEIGHT + intensity * (height - IDLE_BAR_HEIGHT)
