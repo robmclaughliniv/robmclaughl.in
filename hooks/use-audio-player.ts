@@ -2,6 +2,7 @@
 
 import { useState, useRef, useEffect, useCallback } from 'react';
 import { useAudioAnalyser } from '@/hooks/use-audio-analyser';
+import { MutedAutoplay } from '@/lib/audio/muted-autoplay';
 
 interface Track {
   id: string;
@@ -57,39 +58,16 @@ const shuffleTracks = <T,>(items: T[]): T[] => {
   return shuffled;
 };
 
-const attemptPlay = async (
-  audio: HTMLAudioElement,
-  ensureGraphReady: () => boolean,
-  resumeAudioContext: () => Promise<void>
-): Promise<boolean> => {
-  if (!ensureGraphReady()) return false;
-
-  // Must stay false when using MediaElementSource — element mute silences the graph.
-  audio.muted = false;
-  await resumeAudioContext();
-  try {
-    await audio.play();
-    return true;
-  } catch {
-    return false;
-  }
-};
-
-const createAudioElement = (): HTMLAudioElement => {
-  const audio = new Audio();
-  audio.preload = 'auto';
-  audio.setAttribute('playsinline', '');
-  return audio;
-};
-
 export const useAudioPlayer = (playlistUrl: string | null): UseAudioPlayerReturn => {
-  const audioRef = useRef<HTMLAudioElement | null>(null);
+  const audioRef = useRef<HTMLMediaElement | null>(null);
   if (audioRef.current === null && typeof window !== 'undefined') {
-    audioRef.current = createAudioElement();
+    audioRef.current = MutedAutoplay.createElement();
   }
   const volumeBeforeMute = useRef(DEFAULT_VOLUME);
   const interactionRetryRegistered = useRef(false);
+  const userEngagedRef = useRef(false);
   const isMutedRef = useRef(true);
+  const isPlayingRef = useRef(false);
   const volumeRef = useRef(DEFAULT_VOLUME);
   const prevPlaylistUrlRef = useRef<string | null>(null);
 
@@ -103,9 +81,10 @@ export const useAudioPlayer = (playlistUrl: string | null): UseAudioPlayerReturn
   const [hasError, setHasError] = useState(false);
 
   isMutedRef.current = isMuted;
+  isPlayingRef.current = isPlaying;
   volumeRef.current = volume;
 
-  const { analyserRef, resumeAudioContext, ensureGraphReady, fadeGain } = useAudioAnalyser({
+  const { analyserRef, applyOutput, fadeGain } = useAudioAnalyser({
     audioRef,
     isMuted,
     volume,
@@ -116,10 +95,11 @@ export const useAudioPlayer = (playlistUrl: string | null): UseAudioPlayerReturn
     interactionRetryRegistered.current = true;
 
     const handleInteraction = () => {
-      const audio = audioRef.current;
-      if (!audio) return;
+      const media = audioRef.current;
+      if (!media || userEngagedRef.current) return;
 
-      void attemptPlay(audio, ensureGraphReady, resumeAudioContext).then((success) => {
+      applyOutput(true, 0);
+      void MutedAutoplay.playMuted(media).then((success) => {
         if (success) setIsPlaying(true);
       });
 
@@ -129,7 +109,7 @@ export const useAudioPlayer = (playlistUrl: string | null): UseAudioPlayerReturn
 
     window.addEventListener('pointerdown', handleInteraction, { once: true });
     window.addEventListener('keydown', handleInteraction, { once: true });
-  }, [ensureGraphReady, resumeAudioContext]);
+  }, [applyOutput]);
 
   useEffect(() => {
     const mql = window.matchMedia(`(max-width: ${MOBILE_BREAKPOINT - 1}px)`);
@@ -211,24 +191,45 @@ export const useAudioPlayer = (playlistUrl: string | null): UseAudioPlayerReturn
 
   // Load and play track when tracks load or index changes
   useEffect(() => {
-    const audio = audioRef.current;
-    if (!audio || tracks.length === 0) return;
+    const media = audioRef.current;
+    if (!media || tracks.length === 0) return;
 
     const track = tracks[currentTrackIndex];
     if (!track) return;
 
-    audio.src = track.src;
-    audio.load();
+    let cancelled = false;
+    media.src = track.src;
+    media.load();
 
-    void attemptPlay(audio, ensureGraphReady, resumeAudioContext).then((success) => {
-      if (success) {
-        setIsPlaying(true);
-      } else {
-        setIsPlaying(false);
-        registerInteractionRetry();
+    const startPlayback = async () => {
+      const reducedMotion = MutedAutoplay.prefersReducedMotion();
+      if (reducedMotion && !isPlayingRef.current) {
+        if (!cancelled) setIsPlaying(false);
+        return;
       }
-    });
-  }, [tracks, currentTrackIndex, ensureGraphReady, resumeAudioContext, registerInteractionRetry]);
+
+      const muted = isMutedRef.current;
+      applyOutput(muted, muted ? 0 : volumeRef.current);
+      const started = muted
+        ? await MutedAutoplay.playMuted(media)
+        : await MutedAutoplay.playAudible(media);
+
+      if (cancelled) return;
+      if (started) {
+        setIsPlaying(true);
+        return;
+      }
+
+      setIsPlaying(false);
+      if (!reducedMotion) registerInteractionRetry();
+    };
+
+    void startPlayback();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [tracks, currentTrackIndex, applyOutput, registerInteractionRetry]);
 
   // Advance to next track on ended
   useEffect(() => {
@@ -246,13 +247,17 @@ export const useAudioPlayer = (playlistUrl: string | null): UseAudioPlayerReturn
   }, [tracks.length]);
 
   const play = useCallback(() => {
-    const audio = audioRef.current;
-    if (!audio) return;
+    const media = audioRef.current;
+    if (!media) return;
 
-    void attemptPlay(audio, ensureGraphReady, resumeAudioContext).then((success) => {
+    userEngagedRef.current = true;
+    const muted = isMutedRef.current;
+    applyOutput(muted, muted ? 0 : volumeRef.current);
+    const started = muted ? MutedAutoplay.playMuted(media) : MutedAutoplay.playAudible(media);
+    void started.then((success) => {
       setIsPlaying(success);
     });
-  }, [ensureGraphReady, resumeAudioContext]);
+  }, [applyOutput]);
 
   const pause = useCallback(() => {
     audioRef.current?.pause();
@@ -260,41 +265,58 @@ export const useAudioPlayer = (playlistUrl: string | null): UseAudioPlayerReturn
   }, []);
 
   const toggleMute = useCallback(() => {
-    void resumeAudioContext();
+    userEngagedRef.current = true;
+    const media = audioRef.current;
 
     if (isMuted) {
       const restored =
         volumeBeforeMute.current > 0 ? volumeBeforeMute.current : DEFAULT_VOLUME;
+      applyOutput(false, restored);
+      if (media && tracks.length > 0) {
+        void MutedAutoplay.playAudible(media).then((success) => {
+          setIsPlaying(success);
+        });
+      }
       setVolumeState(restored);
       volumeBeforeMute.current = restored;
       setIsMuted(false);
-    } else {
-      volumeBeforeMute.current = volume > 0 ? volume : DEFAULT_VOLUME;
-      setIsMuted(true);
+      return;
     }
-  }, [isMuted, volume, resumeAudioContext]);
+
+    volumeBeforeMute.current = volume > 0 ? volume : DEFAULT_VOLUME;
+    applyOutput(true, 0);
+    setIsMuted(true);
+  }, [applyOutput, isMuted, tracks.length, volume]);
 
   const setVolume = useCallback(
     (newVolume: number) => {
-      void resumeAudioContext();
+      userEngagedRef.current = true;
       const clamped = Math.max(0, Math.min(1, newVolume));
 
       if (clamped === 0) {
         if (!isMuted && volume > 0) {
           volumeBeforeMute.current = volume;
         }
+        applyOutput(true, 0);
         setVolumeState(0);
         setIsMuted(true);
         return;
       }
 
+      applyOutput(false, clamped);
+      const media = audioRef.current;
+      if (media?.paused && isPlayingRef.current) {
+        void MutedAutoplay.playAudible(media).then((success) => {
+          setIsPlaying(success);
+        });
+      }
       setVolumeState(clamped);
       volumeBeforeMute.current = clamped;
       if (isMuted) {
         setIsMuted(false);
       }
     },
-    [isMuted, volume, resumeAudioContext]
+    [applyOutput, isMuted, volume]
   );
 
   const nextTrack = useCallback(() => {
